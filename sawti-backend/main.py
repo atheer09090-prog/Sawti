@@ -76,8 +76,8 @@ app.include_router(sus.router, prefix="/api/sus", tags=["استبيان SUS"])
 
 @app.get("/api/health")
 def health_check():
-    # UptimeRobot يزور هذا المسار دوريًا. الاستعلام الخفيف يؤكد أن الخدمات
-    # الأساسية متصلة ويُبقي مشروع Supabase المجاني نشطًا دون تعديل بيانات.
+    # UptimeRobot يزور هذا المسار دوريًا. نبضة قاعدة البيانات تؤكد أن الخدمات
+    # الأساسية متصلة وتُبقي مشروع Supabase المجاني نشطًا بصف واحد فقط.
     if db.is_configured() and not db.ping():
         return JSONResponse(
             {"status": "degraded", "message": "تعذّر الاتصال بقاعدة البيانات"},

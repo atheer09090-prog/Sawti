@@ -37,15 +37,35 @@ def get_conn():
 
 
 def ping() -> bool:
-    """يتحقق من أن قاعدة البيانات تستقبل استعلامًا خفيفًا دون تعديل البيانات."""
+    """يسجّل نبضة خدمة واحدة ويؤكد أن قاعدة البيانات متاحة.
+
+    تستخدمها مراقبة UptimeRobot المجانية عبر ``/api/health``. القراءة وحدها
+    لم تكن كافية دائمًا لسياسة نشاط المشاريع المجانية في Supabase، لذلك
+    نحدّث صفًا واحدًا ثابتًا بدل إنشاء سجلات متراكمة.
+    """
     if not DATABASE_URL:
         return False
     try:
+        ensure_table(
+            "service_heartbeat",
+            """
+            CREATE TABLE IF NOT EXISTS service_heartbeat (
+                id SMALLINT PRIMARY KEY CHECK (id = 1),
+                checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """,
+        )
         conn = get_conn()
         try:
             with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
+                cur.execute(
+                    """
+                    INSERT INTO service_heartbeat (id, checked_at)
+                    VALUES (1, NOW())
+                    ON CONFLICT (id) DO UPDATE SET checked_at = EXCLUDED.checked_at
+                    """
+                )
+            conn.commit()
             return True
         finally:
             conn.close()
