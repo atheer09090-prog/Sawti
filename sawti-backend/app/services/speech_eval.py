@@ -30,6 +30,11 @@ BASE_ARABIC_PROMPT = (
     "أعتقد، في رأيي، لأن، لذلك، أولاً، ثانياً، أخيراً."
 )
 
+# Groq يفرض حداً أقصى صارماً لطول الـ prompt في واجهة Whisper. تُضاف مفردات
+# الموضوع إلى النص الأساسي، لذلك لا يكفي أن يكون الأساس قصيراً وحده؛ نضمن
+# الحد النهائي هنا قبل إرسال الطلب كي لا يفشل تقييم التسجيل كاملاً.
+MAX_GROQ_WHISPER_PROMPT_CHARS = 896
+
 # مفردات إضافية خاصة بكل موضوع/درس — كلما كانت أدق كانت دقة النسخ أعلى.
 # نفس الكلمات المستخدمة في صفحات "الكلمات المساعدة" بالفرونت إند (Speaking.tsx / Writing.tsx)،
 # مكرَّرة هنا عمداً لتغذية Whisper مباشرة قبل النسخ (وليس لعرضها للمستخدم).
@@ -54,7 +59,9 @@ def _build_prompt(topic_hint: str = "") -> str:
             if key in clean_hint or clean_hint in key:
                 prompt = f"{prompt} قد يستخدم الطالب بعض هذه الكلمات لأن موضوعه هو ({topic_hint}): {vocab}."
                 break
-    return prompt
+    # نحافظ على بداية التوجيه لأنها تحمل اللغة وسياق الطالب، ثم نقتطع بأمان
+    # أي مفردات زائدة عن الحد الذي تقبله Groq.
+    return prompt[:MAX_GROQ_WHISPER_PROMPT_CHARS]
 
 
 def _topic_vocab_list(topic_hint: str = "") -> list[str]:
