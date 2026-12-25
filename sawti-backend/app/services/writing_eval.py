@@ -99,7 +99,9 @@ def _check_spelling(text: str, words: list) -> dict:
     result = check_spelling(text, use_ai=False)
     found_errors = result["errors"]
     errors = [e["wrong"] for e in found_errors]
-    corrections = [{"wrong": e["wrong"], "correct": e["correct"], "explanation": e["explanation"]}
+    # نُبقي موضع الخطأ الدقيق في النص ليتمكن العميل من تمييز الكلمة نفسها،
+    # لا مجرد البحث عن أول كلمة مماثلة.
+    corrections = [{key: e[key] for key in ("wrong", "correct", "explanation", "start", "end", "source") if key in e}
                    for e in found_errors]
     total_words = max(len(words), 1)
     error_rate = len(errors) / total_words
@@ -115,7 +117,8 @@ def _check_gender_agreement(text: str) -> list:
             correct = fix(m)
             if wrong != correct:
                 errors.append({"wrong": wrong, "correct": correct,
-                                "explanation": "خطأ في المطابقة العددية"})
+                                "explanation": "خطأ في المطابقة العددية",
+                                "start": m.start(), "end": m.end(), "source": "grammar"})
     return errors
 
 
