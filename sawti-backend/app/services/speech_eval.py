@@ -75,8 +75,13 @@ def transcribe_with_speechmatics(audio_bytes: bytes, audio_format: str, topic_hi
         },
     }
     files = {
-        "data_file": (f"recording.{audio_format}", audio_bytes, f"audio/{audio_format}"),
-        "config": (None, json.dumps(config, ensure_ascii=False), "application/json"),
+        # Speechmatics يفحص البايتات بنفسه. إرسال الملف كـ octet-stream
+        # يتجنب رفض بعض تسجيلات Safari/MediaRecorder التي تعلن MIME مختلفاً
+        # عن الحاوية الفعلية، مع الاحتفاظ بالامتداد الحقيقي للملف.
+        "data_file": (f"recording.{audio_format}", audio_bytes, "application/octet-stream"),
+        # الـ Batch API يتوقع config كقيمة Form نصية (كما في مثال curl
+        # الرسمي)، لا كجزء Multipart معلن application/json.
+        "config": (None, json.dumps(config, ensure_ascii=False)),
     }
     try:
         # التسجيلات التعليمية قصيرة. نطلب انتظاراً محدوداً كي يعود التقييم في
