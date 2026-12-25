@@ -6,6 +6,7 @@ import logging
 import urllib.request
 import urllib.error
 import tempfile
+import httpx
 from typing import Optional
 from groq import Groq
 
@@ -43,6 +44,69 @@ TOPIC_VOCAB: dict[str, str] = {
     "القراءة": "القراءة، المعرفة، التعلم، الكتب، المكتبة، المعلومات، الفهم، التركيز، الخيال، الثقافة",
     "ساعة الأرض": "ساعة الأرض، البيئة، المحافظة، الطاقة، الكهرباء، ترشيد، المشاركة، المجتمع، كوكب الأرض، التلوث، الوعي",
 }
+
+# Azure Fast Transcription مناسب للتسجيلات القصيرة في هذا البرنامج. نمرر
+# locale العُماني صراحةً بدلاً من تخمين العربية العامة.
+AZURE_SPEECH_API_VERSION = "2025-10-15"
+
+
+def _azure_speech_endpoint() -> str:
+    return os.getenv("AZURE_SPEECH_ENDPOINT", "").strip().rstrip("/")
+
+
+def transcribe_with_azure_omani(audio_bytes: bytes, audio_format: str) -> str:
+    """ينسخ التسجيل عبر Azure Speech بإعداد العربية العُمانية ar-OM."""
+    endpoint = _azure_speech_endpoint()
+    api_key = os.getenv("AZURE_SPEECH_API_KEY", "").strip()
+    if not endpoint or not api_key:
+        raise RuntimeError("Azure Speech is not configured")
+
+    mime_types = {
+        "wav": "audio/wav", "webm": "audio/webm", "ogg": "audio/ogg",
+        "mp3": "audio/mpeg", "mp4": "audio/mp4", "m4a": "audio/mp4",
+    }
+    response = httpx.post(
+        f"{endpoint}/speechtotext/transcriptions:transcribe",
+        params={"api-version": AZURE_SPEECH_API_VERSION},
+        headers={"Ocp-Apim-Subscription-Key": api_key},
+        files={
+            "audio": (f"recording.{audio_format}", audio_bytes, mime_types.get(audio_format, "application/octet-stream")),
+            "definition": (None, json.dumps({"locales": ["ar-OM"]}, ensure_ascii=False)),
+        },
+        timeout=55,
+    )
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:700] if exc.response is not None else "<no response>"
+        logger.warning("Azure Speech transcription failed (HTTP %s): %s", exc.response.status_code, detail)
+        raise
+
+    payload = response.json()
+    phrases = payload.get("combinedPhrases") or payload.get("combined_phrases") or []
+    text = " ".join(
+        phrase.get("text", "").strip() for phrase in phrases if isinstance(phrase, dict)
+    ).strip()
+    if not text:
+        raise RuntimeError("Azure Speech returned an empty transcript")
+    logger.info("Azure Speech response: word_count=%d locale=ar-OM", len(text.split()))
+    return text
+
+
+def transcribe_arabic_audio_best_available(audio_bytes: bytes, audio_format: str = "wav", topic_hint: str = "") -> dict:
+    """Azure ar-OM هو المحرّك الأساسي؛ Groq احتياطي فقط لاستمرارية الخدمة."""
+    if _azure_speech_endpoint() and os.getenv("AZURE_SPEECH_API_KEY", "").strip():
+        try:
+            raw = transcribe_with_azure_omani(audio_bytes, audio_format)
+            return {"raw_text": raw, "rules_text": raw, "engine": "azure-ar-om", "fallback_reason": None}
+        except Exception as exc:
+            reason = f"azure_{type(exc).__name__.lower()}"
+            logger.warning("Falling back to Groq after Azure Speech failure: %s", reason)
+            groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
+            return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": reason}
+
+    groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
+    return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": "azure_not_configured"}
 
 def _build_prompt(topic_hint: str = "") -> str:
     """يبني توجيهاً (Prompt) لِـ Whisper: الأساس العام + مفردات الموضوع المطابقة إن وُجدت."""

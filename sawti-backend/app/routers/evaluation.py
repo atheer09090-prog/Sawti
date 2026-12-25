@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from app.services.current_user import get_student_or_teacher
 from app.services.ai_guard import ai_limit
-from app.services.speech_eval import transcribe_arabic_audio_detailed, evaluate_speaking
+from app.services.speech_eval import transcribe_arabic_audio_best_available, evaluate_speaking
 from app.services.writing_eval import evaluate_writing
 from app.services.diacritize import diacritize_text
 from app.services.context_eval import evaluate_context
@@ -163,10 +163,10 @@ async def evaluate_speech_endpoint(
                 lesson_id, content_type or "unknown", audio_format, len(audio_bytes))
 
     try:
-        # Groq Whisper فقط: نعرض ونقيّم النص الذي أعاده المحرّك نفسه، بلا
-        # محرك ثانٍ أو "تصحيح" تخميني قد يغيّر كلام الطالب.
-        stt = await run_in_threadpool(transcribe_arabic_audio_detailed, audio_bytes, audio_format, topic_hint=reference_text)
-        whisper_text = stt["whisper_text"]
+        # Azure Speech ar-OM هو المسار الأساسي. لا نعدّل الكلمات الناتجة
+        # بقوائم أو نموذج لغوي ثانٍ، حتى لا ننسب للطالب كلاماً لم يقله.
+        stt = await run_in_threadpool(transcribe_arabic_audio_best_available, audio_bytes, audio_format, topic_hint=reference_text)
+        whisper_text = stt["raw_text"]
         corrected_transcript = stt["rules_text"]
         stt_fix = {"corrections": [], "status": "disabled"}
 
@@ -183,8 +183,8 @@ async def evaluate_speech_endpoint(
         # عند فشل Gemini أو غيابه يُستخدم النص الأصلي، وهذا الحقل يوضح أن التصحيح لم يُطبَّق.
         ai_status = stt_fix.get("status", "unknown")
         result["stt_pipeline"] = {
-            "transcription_engine": "groq",
-            "transcription_fallback_reason": None,
+            "transcription_engine": stt["engine"],
+            "transcription_fallback_reason": stt.get("fallback_reason"),
             "phonetic_rules_changed_text": False,
             "ai_correction_status": ai_status,
             "ai_correction_applied": ai_status == "applied",

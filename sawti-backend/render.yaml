@@ -21,5 +21,11 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      # Azure Speech (العربية العُمانية ar-OM) هو محرك تحويل الصوت الرئيسي.
+      # يُضبطان من لوحة Render ولا يوضعان في GitHub.
+      - key: AZURE_SPEECH_ENDPOINT
+        sync: false
+      - key: AZURE_SPEECH_API_KEY
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
