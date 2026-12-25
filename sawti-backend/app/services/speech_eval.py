@@ -105,12 +105,17 @@ def transcribe_arabic_audio_best_available(audio_bytes: bytes, audio_format: str
     if os.getenv("SPEECHMATICS_API_KEY", "").strip():
         try:
             raw = transcribe_with_speechmatics(audio_bytes, audio_format, topic_hint)
-            return {"raw_text": raw, "rules_text": _fix_phonetic_confusions(raw, topic_hint), "engine": "speechmatics"}
-        except Exception:
-            logger.warning("Falling back to Groq Whisper after Speechmatics failure")
+            return {"raw_text": raw, "rules_text": _fix_phonetic_confusions(raw, topic_hint), "engine": "speechmatics", "fallback_reason": None}
+        except Exception as exc:
+            # حالة تشخيصية فقط، بلا مفتاح أو نص استجابة خارجي؛ تُعرض للمالك
+            # لتفريق خطأ المفتاح عن غياب المتغير أو خطأ الخدمة.
+            reason = f"speechmatics_{type(exc).__name__.lower()}"
+            logger.warning("Falling back to Groq Whisper after Speechmatics failure: %s", reason)
+            groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
+            return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": reason}
 
     groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
-    return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq"}
+    return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": "speechmatics_not_configured"}
 
 
 def _build_prompt(topic_hint: str = "") -> str:

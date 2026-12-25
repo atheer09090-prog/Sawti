@@ -187,6 +187,7 @@ async def evaluate_speech_endpoint(
         ai_status = stt_fix.get("status", "unknown")
         result["stt_pipeline"] = {
             "transcription_engine": stt["engine"],
+            "transcription_fallback_reason": stt.get("fallback_reason"),
             "phonetic_rules_changed_text": whisper_text != transcript,
             "ai_correction_status": ai_status,
             "ai_correction_applied": ai_status == "applied",
