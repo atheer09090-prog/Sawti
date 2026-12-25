@@ -86,6 +86,14 @@ class WritingEvalRequest(BaseModel):
     min_words: int = 20
 
 
+class SpeechScoreRequest(BaseModel):
+    """النص الذي راجعه الطالب بنفسه قبل احتساب درجة التحدث."""
+    student_id: int = 0
+    lesson_id: str = ""
+    reference_text: str = ""
+    transcript: str
+
+
 class DiacritizeRequest(BaseModel):
     text: str
 
@@ -170,30 +178,56 @@ async def evaluate_speech_endpoint(
         corrected_transcript = stt["rules_text"]
         stt_fix = {"corrections": [], "status": "disabled"}
 
-        result = await run_in_threadpool(evaluate_speaking, corrected_transcript, reference_text or None, lesson_id)
-        result["user_id"] = identity
-        result["student_id"] = student_id
-        result["lesson_id"] = lesson_id
-        # الحقول التالية كانت موجودة سابقاً ولم تتغير أسماؤها أو معانيها (توافق خلفي):
-        result["raw_transcript"] = whisper_text               # ما قاله Whisper حرفيًا قبل أي تصحيح (للشفافية فقط)
-        result["stt_corrections"] = stt_fix["corrections"]    # الأخطاء التي صُحِّحت ولم تُحتسَب على الطالب
-        # حقل جديد إضافي (لا يُلغي "transcript" الموجود، فقط اسم أوضح لنفس القيمة):
-        result["canonical_transcript"] = corrected_transcript  # النص المعتمد نهائياً للتقييم والعرض
-        # شفافية خط التصحيح (حقل جديد إضافي): هل طُبِّقت طبقة القواعد؟ وماذا حدث لتصحيح Gemini؟
-        # عند فشل Gemini أو غيابه يُستخدم النص الأصلي، وهذا الحقل يوضح أن التصحيح لم يُطبَّق.
-        ai_status = stt_fix.get("status", "unknown")
-        result["stt_pipeline"] = {
-            "transcription_engine": stt["engine"],
-            "transcription_fallback_reason": stt.get("fallback_reason"),
-            "phonetic_rules_changed_text": False,
-            "ai_correction_status": ai_status,
-            "ai_correction_applied": ai_status == "applied",
+        # لا نحسب درجة على نص قد يكون سُمع خطأ. تعرض الواجهة النص أولاً
+        # ليعدّله الطالب إن لزم، ثم تستدعي /speech/score لاعتماد النسخة الصحيحة.
+        return {
+            "requires_review": True,
+            "transcript": corrected_transcript,
+            "raw_transcript": whisper_text,
+            "student_id": student_id,
+            "lesson_id": lesson_id,
+            "stt_pipeline": {
+                "transcription_engine": stt["engine"],
+                "transcription_fallback_reason": stt.get("fallback_reason"),
+                "phonetic_rules_changed_text": False,
+            },
         }
-        logger.info("Speech eval done: word_count=%d corrections_applied=%d overall=%s",
-                    len(corrected_transcript.split()), len(stt_fix["corrections"]), result.get("overall"))
+    except Exception:
+        _fail("Speech transcription failed", "تعذّر تحويل التسجيل إلى نص الآن. لم تُحتسب نتيجة لهذه المحاولة، حاول مرة أخرى.")
+
+
+@router.post("/speech/score")
+def score_reviewed_speech_endpoint(
+    request: SpeechScoreRequest,
+    identity: str = Depends(get_student_or_teacher),
+):
+    """يقيّم النص بعد مراجعة الطالب، لا نصاً آلياً غير مؤكد."""
+    _check_len(request.transcript, MAX_TEXT_CHARS, "النص")
+    _check_len(request.reference_text, MAX_REFERENCE_CHARS, "عنوان النشاط")
+    _check_len(request.lesson_id, 100, "معرّف الدرس")
+    if len(request.transcript.strip()) < 5:
+        raise HTTPException(400, "راجِع النص أو أضف ما قلته قبل طلب التقييم.")
+
+    try:
+        result = evaluate_speaking(request.transcript.strip(), request.reference_text or None, request.lesson_id)
+        result["user_id"] = identity
+        result["student_id"] = request.student_id
+        result["lesson_id"] = request.lesson_id
+        result["raw_transcript"] = request.transcript.strip()
+        result["canonical_transcript"] = request.transcript.strip()
+        result["stt_corrections"] = []
+        result["stt_pipeline"] = {
+            "transcription_engine": "student-reviewed",
+            "transcription_fallback_reason": None,
+            "phonetic_rules_changed_text": False,
+            "ai_correction_status": "not_used",
+            "ai_correction_applied": False,
+        }
+        logger.info("Speech evaluation scored after student review: word_count=%d overall=%s",
+                    len(request.transcript.split()), result.get("overall"))
         return result
     except Exception:
-        _fail("Speech evaluation failed", "تعذّر تقييم التسجيل الآن. لم تُحتسب نتيجة لهذه المحاولة، حاول مرة أخرى.")
+        _fail("Speech score failed", "تعذّر تقييم النص الآن. لم تُحتسب نتيجة لهذه المحاولة، حاول مرة أخرى.")
 
 
 @router.post("/context", dependencies=[Depends(ai_limit("text", 60))])
