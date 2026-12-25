@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from app.services.current_user import get_student_or_teacher
 from app.services.ai_guard import ai_limit
-from app.services.speech_eval import transcribe_arabic_audio_detailed, evaluate_speaking, correct_stt_errors
+from app.services.speech_eval import transcribe_arabic_audio_best_available, evaluate_speaking, correct_stt_errors
 from app.services.writing_eval import evaluate_writing
 from app.services.diacritize import diacritize_text
 from app.services.context_eval import evaluate_context
@@ -163,8 +163,8 @@ async def evaluate_speech_endpoint(
                 lesson_id, content_type or "unknown", audio_format, len(audio_bytes))
 
     try:
-        stt = await run_in_threadpool(transcribe_arabic_audio_detailed, audio_bytes, audio_format, topic_hint=reference_text)
-        whisper_text = stt["whisper_text"]   # ما قاله Whisper حرفيًا
+        stt = await run_in_threadpool(transcribe_arabic_audio_best_available, audio_bytes, audio_format, topic_hint=reference_text)
+        whisper_text = stt["raw_text"]       # ما قاله محرك التحويل حرفياً
         transcript = stt["rules_text"]       # بعد طبقة القواعد الصوتية (المدخل لتصحيح Gemini)
 
         # مرحلة مستقلة: تصحيح أخطاء التعرف الآلي على الكلام فقط (وليست أخطاء
@@ -186,6 +186,7 @@ async def evaluate_speech_endpoint(
         # عند فشل Gemini أو غيابه يُستخدم النص الأصلي، وهذا الحقل يوضح أن التصحيح لم يُطبَّق.
         ai_status = stt_fix.get("status", "unknown")
         result["stt_pipeline"] = {
+            "transcription_engine": stt["engine"],
             "phonetic_rules_changed_text": whisper_text != transcript,
             "ai_correction_status": ai_status,
             "ai_correction_applied": ai_status == "applied",

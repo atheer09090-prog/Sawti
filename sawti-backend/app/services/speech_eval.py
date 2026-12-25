@@ -6,6 +6,7 @@ import logging
 import urllib.request
 import urllib.error
 import tempfile
+import httpx
 from typing import Optional
 from groq import Groq
 
@@ -46,6 +47,70 @@ TOPIC_VOCAB: dict[str, str] = {
     "القراءة": "القراءة، المعرفة، التعلم، الكتب، المكتبة، المعلومات، الفهم، التركيز، الخيال، الثقافة",
     "ساعة الأرض": "ساعة الأرض، البيئة، المحافظة، الطاقة، الكهرباء، ترشيد، المشاركة، المجتمع، كوكب الأرض، التلوث، الوعي",
 }
+
+_SPEECHMATICS_BATCH_URL = "https://eu1.asr.api.speechmatics.com/v2/jobs"
+
+
+def _speechmatics_vocab(topic_hint: str) -> list[dict[str, str]]:
+    """كلمات الدرس فقط: تساعد المحرك ولا تفرض أي كلمة لم ينطقها الطالب."""
+    return [{"content": word} for word in _topic_vocab_list(topic_hint)[:80]]
+
+
+def transcribe_with_speechmatics(audio_bytes: bytes, audio_format: str, topic_hint: str = "") -> str:
+    """نسخ عربي مسجل عبر Speechmatics Enhanced.
+
+    نستخدم العربية (ar) والمحرك الأعلى دقة مع قاموس صغير خاص بموضوع الدرس.
+    الإرسال يتم من الخادم فقط، فلا يظهر مفتاح الخدمة في المتصفح أو للطالب.
+    """
+    api_key = os.getenv("SPEECHMATICS_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Speechmatics API key is not configured")
+
+    config = {
+        "type": "transcription",
+        "transcription_config": {
+            "language": "ar",
+            "model": "enhanced",
+            "additional_vocab": _speechmatics_vocab(topic_hint),
+        },
+    }
+    files = {
+        "data_file": (f"recording.{audio_format}", audio_bytes, f"audio/{audio_format}"),
+        "config": (None, json.dumps(config, ensure_ascii=False), "application/json"),
+    }
+    try:
+        # التسجيلات التعليمية قصيرة. نطلب انتظاراً محدوداً كي يعود التقييم في
+        # نفس الطلب، بدلاً من كشف معرّف وظيفة خارجي للواجهة.
+        response = httpx.post(
+            _SPEECHMATICS_BATCH_URL,
+            params={"wait": "55", "format": "txt"},
+            headers={"Authorization": f"Bearer {api_key}"},
+            files=files,
+            timeout=65,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        transcript = (payload.get("txt") or "").strip()
+        if payload.get("status") != "done" or not transcript:
+            raise RuntimeError(f"Speechmatics job did not finish: {payload.get('status', 'unknown')}")
+        logger.info("Speechmatics response: word_count=%d", len(transcript.split()))
+        return transcript
+    except Exception as exc:
+        logger.warning("Speechmatics transcription failed (%s: %s)", type(exc).__name__, exc)
+        raise
+
+
+def transcribe_arabic_audio_best_available(audio_bytes: bytes, audio_format: str = "wav", topic_hint: str = "") -> dict:
+    """يفضّل Speechmatics عند ضبط مفتاحه، ويعود إلى Groq تلقائياً عند غيابه أو تعذره."""
+    if os.getenv("SPEECHMATICS_API_KEY", "").strip():
+        try:
+            raw = transcribe_with_speechmatics(audio_bytes, audio_format, topic_hint)
+            return {"raw_text": raw, "rules_text": _fix_phonetic_confusions(raw, topic_hint), "engine": "speechmatics"}
+        except Exception:
+            logger.warning("Falling back to Groq Whisper after Speechmatics failure")
+
+    groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
+    return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq"}
 
 
 def _build_prompt(topic_hint: str = "") -> str:
