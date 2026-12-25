@@ -246,7 +246,7 @@ def evaluate_writing_endpoint(request: WritingEvalRequest):
     _check_len(request.text, MAX_TEXT_CHARS, "النص")
     _check_len(request.lesson_id, 100, "معرّف الدرس")
     try:
-        result = evaluate_writing(request.text, request.min_words)
+        result = evaluate_writing(request.text, request.min_words, request.lesson_id)
         result["student_id"] = request.student_id
         result["lesson_id"] = request.lesson_id
         return result

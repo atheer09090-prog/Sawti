@@ -49,8 +49,63 @@ CONNECTORS = [
     'من ناحية', 'في حين', 'رغم', 'على الرغم', 'بعد أن', 'قبل أن',
 ]
 
+# الموضوع هنا جزء من التقييم، لا مجرد صورة جانبية. المفردات مرتبة في مفاهيم
+# متمايزة حتى لا يحصل طالب على درجة عالية بمجرد تكرار كلمة واحدة.
+TOPIC_CONCEPTS: dict[str, list[set[str]]] = {
+    "home": [
+        {"منزل", "المنزل", "بيت", "البيت"},
+        {"غرفة", "غرف", "المطبخ", "صالة", "الحمام"},
+        {"حديقة", "الحديقة", "نوافذ", "نافذة", "باب", "أبواب"},
+        {"حي", "الحي", "موقع", "الموقع"},
+        {"أثاث", "نظيف", "واسع", "كبيرة", "صغير"},
+    ],
+    "neighborhood": [
+        {"نخلة", "النخلة", "نخيل"},
+        {"تمر", "التمر", "ثمار"},
+        {"جذع", "سعف", "أوراق"},
+        {"ظل", "مزرعة", "حديقة"},
+        {"طويلة", "فائدة", "فوائد"},
+    ],
+    "mosque": [
+        {"مسجد", "المسجد"},
+        {"مئذنة", "محراب", "قبة", "منبر"},
+        {"صلاة", "المصلين", "وضوء"},
+        {"نظيف", "هادئ", "روحانية"},
+        {"حي", "موقع", "ساحة"},
+    ],
+}
 
-def evaluate_writing(text: str, min_words: int = 20) -> dict:
+_TOPIC_NORMALIZE = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ى": "ي", "ة": "ه"})
+_TOPIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670]")
+
+
+def _normalize_topic_word(word: str) -> str:
+    return _TOPIC_DIACRITICS.sub("", word).translate(_TOPIC_NORMALIZE)
+
+
+def _evaluate_topic_relevance(text: str, lesson_id: str) -> dict:
+    concepts = TOPIC_CONCEPTS.get(lesson_id, [])
+    if not concepts:
+        return {"score": 50, "hits": [], "feedback": "لم يُحدَّد موضوعٌ خاص لهذا النشاط."}
+    words = {_normalize_topic_word(word) for word in re.findall(r"[\u0621-\u064A\u064B-\u065F\u0670]+", text)}
+    hits = []
+    for concept in concepts:
+        normalized = {_normalize_topic_word(word) for word in concept}
+        if words & normalized:
+            hits.append(next(iter(concept)))
+    count = len(hits)
+    if count == 0:
+        return {"score": 0, "hits": [], "feedback": "النص لا يصف موضوع النشاط. اكتب عن العناصر الظاهرة والمطلوبة في وصف الموضوع."}
+    if count == 1:
+        return {"score": 30, "hits": hits, "feedback": "ذكرتَ فكرة واحدة من الموضوع؛ أضف تفاصيل أخرى مرتبطة به."}
+    if count == 2:
+        return {"score": 55, "hits": hits, "feedback": "النص مرتبط بالموضوع جزئياً؛ أضف تفاصيل أكثر من عناصره المطلوبة."}
+    if count == 3:
+        return {"score": 75, "hits": hits, "feedback": "نصك مرتبط بالموضوع بشكل جيد، ويمكنك إضافة تفاصيل أكثر."}
+    return {"score": 95, "hits": hits, "feedback": "نصك مرتبط بموضوع النشاط ويغطي عناصره المطلوبة."}
+
+
+def evaluate_writing(text: str, min_words: int = 20, lesson_id: str = "") -> dict:
     if not text or len(text.strip()) < 10:
         return {
             "spelling_score": 0, "structure_score": 0, "overall_score": 0,
@@ -62,6 +117,7 @@ def evaluate_writing(text: str, min_words: int = 20) -> dict:
 
     spelling_result  = _check_spelling(text, words)
     structure_result = _check_structure(text, words, word_count, min_words)
+    topic_result     = _evaluate_topic_relevance(text, lesson_id)
     gender_errors    = _check_gender_agreement(text)
 
     # دمج أخطاء المطابقة مع أخطاء الإملاء
@@ -74,11 +130,17 @@ def evaluate_writing(text: str, min_words: int = 20) -> dict:
     adjusted_spelling = max(0, int((1 - combined_error_rate * 3) * 100))
     adjusted_spelling = min(100, adjusted_spelling)
 
-    overall = round((adjusted_spelling * 0.5) + (structure_result["score"] * 0.5))
+    # لا يمكن أن يكون النص ممتازاً إذا كان خارج موضوع النشاط، حتى لو كان
+    # سليماً إملائياً ومنسقاً. المحتوى له الوزن الأعلى في نشاط الوصف.
+    overall = round((adjusted_spelling * 0.30) + (structure_result["score"] * 0.25) + (topic_result["score"] * 0.45))
+    # النص الخارجي عن الموضوع لا يُقدّم كتقييم ناجح مهما كان طويلاً أو منظماً.
+    if topic_result["score"] == 0:
+        overall = min(overall, 40)
 
     return {
         "spelling_score": adjusted_spelling,
         "structure_score": structure_result["score"],
+        "content_score": topic_result["score"],
         "overall_score": overall,
         "word_count": word_count,
         "spelling_errors": [e["wrong"] for e in all_errors],
@@ -86,9 +148,11 @@ def evaluate_writing(text: str, min_words: int = 20) -> dict:
         "errors": all_errors,
         "connectors_found": structure_result["connectors"],
         "sentences_count": structure_result["sentences"],
-        "strengths": _get_strengths({"score": adjusted_spelling, "error_count": error_count}, structure_result),
-        "improvements": _get_improvements({"error_count": error_count}, structure_result, word_count, min_words),
-        "feedback": _generate_writing_feedback(overall),
+        "topic_hits": topic_result["hits"],
+        "topic_feedback": topic_result["feedback"],
+        "strengths": _get_strengths({"score": adjusted_spelling, "error_count": error_count}, structure_result, topic_result),
+        "improvements": _get_improvements({"error_count": error_count}, structure_result, word_count, min_words, topic_result),
+        "feedback": _generate_writing_feedback(overall, topic_result),
     }
 
 
@@ -138,7 +202,7 @@ def _check_structure(text: str, words: list, word_count: int, min_words: int) ->
             "sentences": sentences, "punctuation_count": punctuation_count}
 
 
-def _get_strengths(spelling: dict, structure: dict) -> list:
+def _get_strengths(spelling: dict, structure: dict, topic: dict) -> list:
     strengths = []
     if spelling["score"] >= 80:
         if spelling.get("error_count", 0) == 0:
@@ -149,10 +213,12 @@ def _get_strengths(spelling: dict, structure: dict) -> list:
         strengths.append("استخدام جيد لأدوات الربط")
     if structure["sentences"] >= 4:
         strengths.append("تنوع في بناء الجمل")
+    if topic["score"] >= 75:
+        strengths.append("التزمت بموضوع النشاط وعناصره")
     return strengths if strengths else ["استمر في الكتابة والتدريب!"]
 
 
-def _get_improvements(spelling: dict, structure: dict, word_count: int, min_words: int) -> list:
+def _get_improvements(spelling: dict, structure: dict, word_count: int, min_words: int, topic: dict) -> list:
     improvements = []
     ec = spelling["error_count"]
     if ec == 1:
@@ -163,10 +229,14 @@ def _get_improvements(spelling: dict, structure: dict, word_count: int, min_word
         improvements.append("أضف أدوات ربط مثل (لأن، لذلك، بينما، مع ذلك)")
     if word_count < min_words:
         improvements.append(f"أضف {min_words - word_count} كلمة على الأقل")
+    if topic["score"] < 75:
+        improvements.append(topic["feedback"])
     return improvements
 
 
-def _generate_writing_feedback(overall: int) -> str:
+def _generate_writing_feedback(overall: int, topic: dict) -> str:
+    if topic["score"] == 0:
+        return "لم يُحتسب النص ممتازاً لأنه لا يرتبط بموضوع النشاط. " + topic["feedback"]
     if overall >= 85:   return "ممتاز! كتابتك واضحة وصحيحة إملائياً."
     elif overall >= 70: return "جيد جداً! انتبه لبعض الأخطاء الإملائية البسيطة."
     elif overall >= 55: return "جيد! ركّز على الإملاء الصحيح وأدوات الربط."
