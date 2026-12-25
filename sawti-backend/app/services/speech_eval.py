@@ -95,6 +95,12 @@ def transcribe_with_speechmatics(audio_bytes: bytes, audio_format: str, topic_hi
             raise RuntimeError(f"Speechmatics job did not finish: {payload.get('status', 'unknown')}")
         logger.info("Speechmatics response: word_count=%d", len(transcript.split()))
         return transcript
+    except httpx.HTTPStatusError as exc:
+        # Speechmatics يشرح سبب 400 في جسم الاستجابة (مثل حقل إعداد غير
+        # مدعوم). نُسجّله مقتطعاً للتشخيص، ولا يتضمن هذا النص مفتاح API.
+        detail = exc.response.text[:1200] if exc.response is not None else "<no response body>"
+        logger.warning("Speechmatics transcription failed (HTTP %s): %s", exc.response.status_code, detail)
+        raise
     except Exception as exc:
         logger.warning("Speechmatics transcription failed (%s: %s)", type(exc).__name__, exc)
         raise
