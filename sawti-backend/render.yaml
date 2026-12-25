@@ -21,9 +21,5 @@ services:
         sync: false
       - key: GROQ_API_KEY
         sync: false
-      # اختياري: عند ضبطه يُستخدم Speechmatics Enhanced للعربية واللهجات،
-      # ويظل Groq احتياطياً إذا تعذرت الخدمة.
-      - key: SPEECHMATICS_API_KEY
-        sync: false
       - key: GEMINI_API_KEY
         sync: false

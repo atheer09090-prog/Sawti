@@ -6,7 +6,6 @@ import logging
 import urllib.request
 import urllib.error
 import tempfile
-import httpx
 from typing import Optional
 from groq import Groq
 
@@ -18,15 +17,12 @@ from app.services.stt_correction import (
 
 logger = logging.getLogger("sawti.speech_eval")
 
-# كلمات عامة شائعة تساعد Whisper على التعرف الصحيح (تُستخدم دائماً كأساس).
-# هذا الـ prompt هو "سياق مساعد" فقط لِـ Whisper (initial prompt) وليس نصاً
-# يُفرَض على النموذج — لا يجعل Whisper يخترع كلمات لم يقلها الطالب، فقط يرفع
-# احتمال التعرف الصحيح عند التباس صوتي بسيط.
+# هذا توجيه قصير جداً لـ Whisper. لا نضع فيه عبارات نموذجية أو صفات عامة؛
+# لأنها قد تجعل المحرّك يكمل الجملة من السياق بدلاً من نسخ ما نُطق فعلاً.
 BASE_ARABIC_PROMPT = (
     "تسجيل لطالب عُماني بالصف السادس يتحدث العربية الفصحى بصورة حرة. "
-    "اكتب الكلام المنطوق فقط بدقة، من دون إضافة أو حذف أو إعادة صياغة. "
-    "قد تُنطق الجيم قريبة من القاف في اللهجة الخليجية؛ راعِ ذلك في كلمات مثل الجو والجزر. "
-    "كلمات شائعة: ذهبنا، رأينا، جميلة، رائعة، ممتعة، أعتقد، لأن، لذلك، أولاً، أخيراً."
+    "اكتب الكلمات المنطوقة حرفياً فقط. لا تكمل الجمل من السياق، ولا تضف أو تحذف أو تعيد الصياغة. "
+    "راعِ أن نطق الجيم قد يقترب من القاف في اللهجة الخليجية."
 )
 
 # Groq يفرض حداً أقصى صارماً لطول الـ prompt في واجهة Whisper. تُضاف مفردات
@@ -38,7 +34,7 @@ MAX_GROQ_WHISPER_PROMPT_CHARS = 896
 # نفس الكلمات المستخدمة في صفحات "الكلمات المساعدة" بالفرونت إند (Speaking.tsx / Writing.tsx)،
 # مكرَّرة هنا عمداً لتغذية Whisper مباشرة قبل النسخ (وليس لعرضها للمستخدم).
 TOPIC_VOCAB: dict[str, str] = {
-    "رحلة بحرية": "البحر، السفينة، الشاطئ، الأمواج، الدلافين، السمك، الغوص، السباحة، الرمال، جولة، جذابة، جلسنا، اللحوم، الشمس، المنظر الجميل",
+    "رحلة بحرية": "البحر، السفينة، الشاطئ، الأمواج، الدلافين، السمك، الغوص، السباحة، الرمال، الأصداف",
     "رحلة جبلية": "الجبل، القمة، التسلق، الهواء النقي، الأشجار، المخيم، المشي، الطبيعة، البرودة، المنظر الخلاب",
     "رحلة جوية": "الطائرة، المطار، الرحلة، السفر، الجواز، الحقائب، السماء، المضيف، المقعد، الهبوط",
     "صورة دالة على تعلم": "التعلم، المعرفة، المعلم، الكتاب، المهارة، التجربة، الاكتشاف، الفهم، التدريب، النجاح",
@@ -47,87 +43,6 @@ TOPIC_VOCAB: dict[str, str] = {
     "القراءة": "القراءة، المعرفة، التعلم، الكتب، المكتبة، المعلومات، الفهم، التركيز، الخيال، الثقافة",
     "ساعة الأرض": "ساعة الأرض، البيئة، المحافظة، الطاقة، الكهرباء، ترشيد، المشاركة، المجتمع، كوكب الأرض، التلوث، الوعي",
 }
-
-_SPEECHMATICS_BATCH_URL = "https://eu1.asr.api.speechmatics.com/v2/jobs"
-
-
-def _speechmatics_vocab(topic_hint: str) -> list[dict[str, str]]:
-    """كلمات الدرس فقط: تساعد المحرك ولا تفرض أي كلمة لم ينطقها الطالب."""
-    return [{"content": word} for word in _topic_vocab_list(topic_hint)[:80]]
-
-
-def transcribe_with_speechmatics(audio_bytes: bytes, audio_format: str, topic_hint: str = "") -> str:
-    """نسخ عربي مسجل عبر Speechmatics Enhanced.
-
-    نستخدم العربية (ar) والمحرك الأعلى دقة مع قاموس صغير خاص بموضوع الدرس.
-    الإرسال يتم من الخادم فقط، فلا يظهر مفتاح الخدمة في المتصفح أو للطالب.
-    """
-    api_key = os.getenv("SPEECHMATICS_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Speechmatics API key is not configured")
-
-    config = {
-        "type": "transcription",
-        "transcription_config": {
-            "language": "ar",
-            "model": "enhanced",
-            "additional_vocab": _speechmatics_vocab(topic_hint),
-        },
-    }
-    files = {
-        # Speechmatics يفحص البايتات بنفسه. إرسال الملف كـ octet-stream
-        # يتجنب رفض بعض تسجيلات Safari/MediaRecorder التي تعلن MIME مختلفاً
-        # عن الحاوية الفعلية، مع الاحتفاظ بالامتداد الحقيقي للملف.
-        "data_file": (f"recording.{audio_format}", audio_bytes, "application/octet-stream"),
-        # الـ Batch API يتوقع config كقيمة Form نصية (كما في مثال curl
-        # الرسمي)، لا كجزء Multipart معلن application/json.
-        "config": (None, json.dumps(config, ensure_ascii=False)),
-    }
-    try:
-        # التسجيلات التعليمية قصيرة. نطلب انتظاراً محدوداً كي يعود التقييم في
-        # نفس الطلب، بدلاً من كشف معرّف وظيفة خارجي للواجهة.
-        response = httpx.post(
-            _SPEECHMATICS_BATCH_URL,
-            params={"wait": "55", "format": "txt"},
-            headers={"Authorization": f"Bearer {api_key}"},
-            files=files,
-            timeout=65,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        transcript = (payload.get("txt") or "").strip()
-        if payload.get("status") != "done" or not transcript:
-            raise RuntimeError(f"Speechmatics job did not finish: {payload.get('status', 'unknown')}")
-        logger.info("Speechmatics response: word_count=%d", len(transcript.split()))
-        return transcript
-    except httpx.HTTPStatusError as exc:
-        # Speechmatics يشرح سبب 400 في جسم الاستجابة (مثل حقل إعداد غير
-        # مدعوم). نُسجّله مقتطعاً للتشخيص، ولا يتضمن هذا النص مفتاح API.
-        detail = exc.response.text[:1200] if exc.response is not None else "<no response body>"
-        logger.warning("Speechmatics transcription failed (HTTP %s): %s", exc.response.status_code, detail)
-        raise
-    except Exception as exc:
-        logger.warning("Speechmatics transcription failed (%s: %s)", type(exc).__name__, exc)
-        raise
-
-
-def transcribe_arabic_audio_best_available(audio_bytes: bytes, audio_format: str = "wav", topic_hint: str = "") -> dict:
-    """يفضّل Speechmatics عند ضبط مفتاحه، ويعود إلى Groq تلقائياً عند غيابه أو تعذره."""
-    if os.getenv("SPEECHMATICS_API_KEY", "").strip():
-        try:
-            raw = transcribe_with_speechmatics(audio_bytes, audio_format, topic_hint)
-            return {"raw_text": raw, "rules_text": _fix_phonetic_confusions(raw, topic_hint), "engine": "speechmatics", "fallback_reason": None}
-        except Exception as exc:
-            # حالة تشخيصية فقط، بلا مفتاح أو نص استجابة خارجي؛ تُعرض للمالك
-            # لتفريق خطأ المفتاح عن غياب المتغير أو خطأ الخدمة.
-            reason = f"speechmatics_{type(exc).__name__.lower()}"
-            logger.warning("Falling back to Groq Whisper after Speechmatics failure: %s", reason)
-            groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
-            return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": reason}
-
-    groq_result = transcribe_arabic_audio_detailed(audio_bytes, audio_format, topic_hint)
-    return {"raw_text": groq_result["whisper_text"], "rules_text": groq_result["rules_text"], "engine": "groq", "fallback_reason": "speechmatics_not_configured"}
-
 
 def _build_prompt(topic_hint: str = "") -> str:
     """يبني توجيهاً (Prompt) لِـ Whisper: الأساس العام + مفردات الموضوع المطابقة إن وُجدت."""
@@ -263,7 +178,10 @@ def transcribe_arabic_audio_detailed(audio_bytes: bytes, audio_format: str = "wa
                 temperature=0.0,  # أقل عشوائية = أدق
             )
         raw = transcription.strip() if isinstance(transcription, str) else transcription.text.strip()
-        fixed = _fix_phonetic_confusions(raw, topic_hint=topic_hint)
+        # يبقى النص كما أعاده Groq. لا نبدّل كلمات بحسب قوائم ثابتة ولا نطلب
+        # من نموذج آخر تخمين ما قصده الطالب؛ فالشفافية أهم من تحسين ظاهري قد
+        # يضيف كلمة لم تُنطق.
+        fixed = raw
         logger.info("Whisper response: duration_s=%.2f raw_word_count=%d layer1_changed=%s",
                     time.monotonic() - t0, len(raw.split()), raw != fixed)
         logger.debug("Whisper raw transcript: %s", raw)
@@ -635,16 +553,23 @@ def _evaluate_pronunciation(transcript: str, reference: Optional[str]) -> int:
     # الحروف. هو مؤشر "وضوح الكلام كما تعرّف عليه النظام" محسوب من النص الناتج
     # (تطابق الكلمات مع المرجع، أو نسبة الحروف العربية). نُبقي اسم الحقل
     # `pronunciation` في الـAPI للتوافق الخلفي فقط، والواجهة تعرضه بوصف دقيق.
-    if not reference:
-        arabic_chars = len(re.findall(r'[\u0600-\u06FF]', transcript))
-        total_chars  = max(len(transcript.replace(" ", "")), 1)
-        return min(100, int((arabic_chars / total_chars) * 100))
-    ref_words   = set(reference.split())
-    trans_words = set(transcript.split())
-    if not ref_words:
-        return 70
-    overlap = len(ref_words & trans_words) / len(ref_words)
-    return min(100, int(overlap * 100))
+    # عنوان النشاط ليس نصاً مرجعياً يُقرأ حرفياً، ولذلك لا يصح قياس الحديث
+    # الحرّ بمقدار تطابقه مع العنوان (كان ذلك سبب درجات 0% غير العادلة).
+    words = re.findall(r'[\u0621-\u064A]+', transcript)
+    arabic_chars = len(re.findall(r'[\u0621-\u064A]', transcript))
+    total_chars = max(len(re.sub(r'\s', '', transcript)), 1)
+    if not words or arabic_chars / total_chars < 0.65:
+        return 0
+    count = len(words)
+    if count < 4:
+        return 45
+    if count < 8:
+        return 65
+    if count < 15:
+        return 78
+    if count < 25:
+        return 86
+    return 92
 
 
 def _evaluate_sentence_structure(transcript: str, word_count: int) -> int:
@@ -660,11 +585,14 @@ def _evaluate_sentence_structure(transcript: str, word_count: int) -> int:
 
 
 def _evaluate_diacritics(transcript: str) -> int:
-    total_chars = len(re.findall(r'[\u0600-\u06FF]', transcript))
-    diacritics  = len(re.findall(r'[\u064B-\u065F]', transcript))
-    if total_chars == 0:
-        return 50
-    return min(100, int((diacritics / total_chars) * 200))
+    # التشكيل لا يظهر عادة في النص الخارج من محرك الصوت، لذلك لا يمكن جعله
+    # معياراً للدرجة. نستخدم بدلاً منه تنوع المفردات في النص المسموع.
+    words = [w for w in re.findall(r'[\u0621-\u064A]+', transcript) if len(w) > 1]
+    if not words:
+        return 0
+    unique_ratio = len(set(words)) / len(words)
+    length_score = min(35, len(words) * 2)
+    return min(100, round(50 + length_score + unique_ratio * 15))
 
 
 def _evaluate_grammar(transcript: str) -> int:
